@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transitive Closure: Live Demo</title>
+<style>
+  :root { --fg:#1d2330; --muted:#5b6475; --bg:#ffffff; --card:#f4f6fa; --accent:#2a5bd7; --line:#d9dee8; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#e8ecf4; --muted:#a3acbd; --bg:#14171f; --card:#1e2330; --accent:#7ea6ff; --line:#2e3545; --bad:#ff8a80; }
+  }
+  body { font-family: system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; line-height: 1.5; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 1.7rem; margin: 0 0 4px; }
+  h2 { font-size: 1.15rem; color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 4px; margin-top: 32px; }
+  .muted { color: var(--muted); font-size: .95rem; }
+  textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: .9rem; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 12px 0; }
+  label { font-size: .95rem; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 9px 18px; font-size: 1rem; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=number] { width: 90px; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+  table.m { border-collapse: collapse; font-family: ui-monospace, monospace; margin: 8px 0; }
+  table.m td, table.m th { border: 1px solid var(--line); padding: 4px 9px; text-align: center; }
+  table.m th { background: var(--bg); }
+  table.cmp { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  table.cmp th, table.cmp td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; }
+  .ok { color: var(--accent); font-weight: 600; }
+  .bad { color: var(--bad); font-weight: 600; }
+  pre { white-space: pre-wrap; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: .88rem; }
+  svg text { fill: var(--fg); font-size: 12px; }
+  svg .grid { stroke: var(--line); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Transitive Closure: Live Demo</h1>
+<p class="muted">Edit a graph in the project's input format, choose a method, and press Run. Brute force runs in a background worker with a time limit, so a slow case reports a timeout instead of freezing the page. The default time limit is the project's 5 minutes; you can lower it for a quick demonstration.</p>
+
+<h2>1. Input</h2>
+<div class="controls">
+  <label>Example input: <select id="example"></select></label>
+  <label>Or load your own .txt file: <input type="file" id="file" accept=".txt"></label>
+</div>
+<textarea id="input">ROLES A B C D
+EDGES 3
+A B
+B C
+C D
+QUERY A D
+QUERY D A
+QUERY A A</textarea>
+<div class="controls">
+  <label><input type="checkbox" id="m-brute" checked> Brute Force</label>
+  <label><input type="checkbox" id="m-greedy" checked> Greedy (repeated Dijkstra)</label>
+  <label><input type="checkbox" id="m-dp" checked> Dynamic Programming (Warshall)</label>
+  <label>Brute force time limit (seconds): <input type="number" id="limit" value="300" min="1"></label>
+  <button id="run">Run</button>
+</div>
+<div id="status" class="muted"></div>
+
+<h2>2. Results</h2>
+<div id="results" class="muted">Press Run to see the results.</div>
+
+<h2>3. Measured times (from the project's test runs)</h2>
+<p class="muted">Complete graphs, single runs, times in milliseconds on one machine. The vertical axis is logarithmic, so the brute force curve can be compared with the other two on one chart.</p>
+<div class="card"><svg id="chart" viewBox="0 0 640 340" width="100%" role="img" aria-label="Time against number of roles"></svg></div>
+
+</main>
+<script>
+const EXAMPLES = [
+ {
+  "name": "Sample (4 roles)",
+  "text": "# Sample test case\n# Format: ROLES, EDGES <count>, one \"u v\" edge per line (u inherits access from v), QUERY lines optional\nROLES A B C D\nEDGES 3\nA B\nB C\nC D\nQUERY A D\nQUERY D A\nQUERY A A\n"
+ },
+ {
+  "name": "Cycle case (4 roles)",
+  "text": "# cycle case: A->B->C->A, plus C->D\nROLES A B C D\nEDGES 4\nA B\nB C\nC A\nC D\nQUERY A D\nQUERY D A\n"
+ },
+ {
+  "name": "Random graph (8 roles)",
+  "text": "# generated: roles=8 edges=12 seed=3\nROLES R0 R1 R2 R3 R4 R5 R6 R7\nEDGES 12\nR5 R4\nR0 R6\nR0 R4\nR6 R4\nR1 R6\nR5 R2\nR6 R0\nR0 R3\nR6 R1\nR7 R6\nR1 R5\nR7 R4\n"
+ },
+ {
+  "name": "Random graph (12 roles)",
+  "text": "# generated: roles=12 edges=20 seed=5\nROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11\nEDGES 20\nR11 R4\nR2 R8\nR6 R5\nR10 R11\nR2 R9\nR11 R3\nR7 R0\nR8 R10\nR6 R7\nR5 R9\nR0 R5\nR0 R8\nR1 R10\nR8 R3\nR3 R8\nR1 R8\nR1 R1\nR7 R2\nR10 R3\nR1 R1\n"
+ },
+ {
+  "name": "Random graph (15 roles)",
+  "text": "# generated: roles=15 edges=25 seed=9\nROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12 R13 R14\nEDGES 25\nR4 R1\nR13 R10\nR14 R12\nR8 R6\nR13 R13\nR11 R1\nR1 R13\nR5 R8\nR11 R8\nR14 R9\nR1 R1\nR11 R7\nR11 R9\nR12 R8\nR3 R7\nR6 R0\nR6 R7\nR5 R11\nR8 R0\nR0 R11\nR7 R2\nR0 R5\nR14 R11\nR14 R2\nR5 R13\n"
+ },
+ {
+  "name": "Complete graph (7 roles)",
+  "text": "ROLES R0 R1 R2 R3 R4 R5 R6 \nEDGES 42\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\n"
+ },
+ {
+  "name": "Complete graph (8 roles)",
+  "text": "ROLES R0 R1 R2 R3 R4 R5 R6 R7 \nEDGES 56\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR0 R7\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR1 R7\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR2 R7\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR3 R7\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR4 R7\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR5 R7\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\nR6 R7\nR7 R0\nR7 R1\nR7 R2\nR7 R3\nR7 R4\nR7 R5\nR7 R6\n"
+ },
+ {
+  "name": "Complete graph (9 roles)",
+  "text": "ROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 \nEDGES 72\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR0 R7\nR0 R8\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR1 R7\nR1 R8\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR2 R7\nR2 R8\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR3 R7\nR3 R8\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR4 R7\nR4 R8\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR5 R7\nR5 R8\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\nR6 R7\nR6 R8\nR7 R0\nR7 R1\nR7 R2\nR7 R3\nR7 R4\nR7 R5\nR7 R6\nR7 R8\nR8 R0\nR8 R1\nR8 R2\nR8 R3\nR8 R4\nR8 R5\nR8 R6\nR8 R7\n"
+ },
+ {
+  "name": "Complete graph (10 roles)",
+  "text": "ROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 \nEDGES 90\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR0 R7\nR0 R8\nR0 R9\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR1 R7\nR1 R8\nR1 R9\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR2 R7\nR2 R8\nR2 R9\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR3 R7\nR3 R8\nR3 R9\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR4 R7\nR4 R8\nR4 R9\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR5 R7\nR5 R8\nR5 R9\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\nR6 R7\nR6 R8\nR6 R9\nR7 R0\nR7 R1\nR7 R2\nR7 R3\nR7 R4\nR7 R5\nR7 R6\nR7 R8\nR7 R9\nR8 R0\nR8 R1\nR8 R2\nR8 R3\nR8 R4\nR8 R5\nR8 R6\nR8 R7\nR8 R9\nR9 R0\nR9 R1\nR9 R2\nR9 R3\nR9 R4\nR9 R5\nR9 R6\nR9 R7\nR9 R8\n"
+ },
+ {
+  "name": "Complete graph (11 roles)",
+  "text": "ROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 \nEDGES 110\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR0 R7\nR0 R8\nR0 R9\nR0 R10\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR1 R7\nR1 R8\nR1 R9\nR1 R10\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR2 R7\nR2 R8\nR2 R9\nR2 R10\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR3 R7\nR3 R8\nR3 R9\nR3 R10\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR4 R7\nR4 R8\nR4 R9\nR4 R10\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR5 R7\nR5 R8\nR5 R9\nR5 R10\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\nR6 R7\nR6 R8\nR6 R9\nR6 R10\nR7 R0\nR7 R1\nR7 R2\nR7 R3\nR7 R4\nR7 R5\nR7 R6\nR7 R8\nR7 R9\nR7 R10\nR8 R0\nR8 R1\nR8 R2\nR8 R3\nR8 R4\nR8 R5\nR8 R6\nR8 R7\nR8 R9\nR8 R10\nR9 R0\nR9 R1\nR9 R2\nR9 R3\nR9 R4\nR9 R5\nR9 R6\nR9 R7\nR9 R8\nR9 R10\nR10 R0\nR10 R1\nR10 R2\nR10 R3\nR10 R4\nR10 R5\nR10 R6\nR10 R7\nR10 R8\nR10 R9\n"
+ },
+ {
+  "name": "Complete graph (12 roles)",
+  "text": "ROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 \nEDGES 132\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR0 R7\nR0 R8\nR0 R9\nR0 R10\nR0 R11\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR1 R7\nR1 R8\nR1 R9\nR1 R10\nR1 R11\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR2 R7\nR2 R8\nR2 R9\nR2 R10\nR2 R11\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR3 R7\nR3 R8\nR3 R9\nR3 R10\nR3 R11\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR4 R7\nR4 R8\nR4 R9\nR4 R10\nR4 R11\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR5 R7\nR5 R8\nR5 R9\nR5 R10\nR5 R11\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\nR6 R7\nR6 R8\nR6 R9\nR6 R10\nR6 R11\nR7 R0\nR7 R1\nR7 R2\nR7 R3\nR7 R4\nR7 R5\nR7 R6\nR7 R8\nR7 R9\nR7 R10\nR7 R11\nR8 R0\nR8 R1\nR8 R2\nR8 R3\nR8 R4\nR8 R5\nR8 R6\nR8 R7\nR8 R9\nR8 R10\nR8 R11\nR9 R0\nR9 R1\nR9 R2\nR9 R3\nR9 R4\nR9 R5\nR9 R6\nR9 R7\nR9 R8\nR9 R10\nR9 R11\nR10 R0\nR10 R1\nR10 R2\nR10 R3\nR10 R4\nR10 R5\nR10 R6\nR10 R7\nR10 R8\nR10 R9\nR10 R11\nR11 R0\nR11 R1\nR11 R2\nR11 R3\nR11 R4\nR11 R5\nR11 R6\nR11 R7\nR11 R8\nR11 R9\nR11 R10\n"
+ },
+ {
+  "name": "Timeout test (13 roles, complete)",
+  "text": "# Timeout test: complete graph with 13 roles (every role inherits from every other role)\n# Brute force may exceed the 5-minute limit on this input (not yet tested).\nROLES R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12 \nEDGES 156\nR0 R1\nR0 R2\nR0 R3\nR0 R4\nR0 R5\nR0 R6\nR0 R7\nR0 R8\nR0 R9\nR0 R10\nR0 R11\nR0 R12\nR1 R0\nR1 R2\nR1 R3\nR1 R4\nR1 R5\nR1 R6\nR1 R7\nR1 R8\nR1 R9\nR1 R10\nR1 R11\nR1 R12\nR2 R0\nR2 R1\nR2 R3\nR2 R4\nR2 R5\nR2 R6\nR2 R7\nR2 R8\nR2 R9\nR2 R10\nR2 R11\nR2 R12\nR3 R0\nR3 R1\nR3 R2\nR3 R4\nR3 R5\nR3 R6\nR3 R7\nR3 R8\nR3 R9\nR3 R10\nR3 R11\nR3 R12\nR4 R0\nR4 R1\nR4 R2\nR4 R3\nR4 R5\nR4 R6\nR4 R7\nR4 R8\nR4 R9\nR4 R10\nR4 R11\nR4 R12\nR5 R0\nR5 R1\nR5 R2\nR5 R3\nR5 R4\nR5 R6\nR5 R7\nR5 R8\nR5 R9\nR5 R10\nR5 R11\nR5 R12\nR6 R0\nR6 R1\nR6 R2\nR6 R3\nR6 R4\nR6 R5\nR6 R7\nR6 R8\nR6 R9\nR6 R10\nR6 R11\nR6 R12\nR7 R0\nR7 R1\nR7 R2\nR7 R3\nR7 R4\nR7 R5\nR7 R6\nR7 R8\nR7 R9\nR7 R10\nR7 R11\nR7 R12\nR8 R0\nR8 R1\nR8 R2\nR8 R3\nR8 R4\nR8 R5\nR8 R6\nR8 R7\nR8 R9\nR8 R10\nR8 R11\nR8 R12\nR9 R0\nR9 R1\nR9 R2\nR9 R3\nR9 R4\nR9 R5\nR9 R6\nR9 R7\nR9 R8\nR9 R10\nR9 R11\nR9 R12\nR10 R0\nR10 R1\nR10 R2\nR10 R3\nR10 R4\nR10 R5\nR10 R6\nR10 R7\nR10 R8\nR10 R9\nR10 R11\nR10 R12\nR11 R0\nR11 R1\nR11 R2\nR11 R3\nR11 R4\nR11 R5\nR11 R6\nR11 R7\nR11 R8\nR11 R9\nR11 R10\nR11 R12\nR12 R0\nR12 R1\nR12 R2\nR12 R3\nR12 R4\nR12 R5\nR12 R6\nR12 R7\nR12 R8\nR12 R9\nR12 R10\nR12 R11\nQUERY R0 R12\n"
+ }
+];
+
+// ---------- Example inputs (the same files as in inputs/) ----------
+(function setupInputs() {
+  const sel = document.getElementById('example');
+  const box = document.getElementById('input');
+  EXAMPLES.forEach((ex, i) => {
+    const o = document.createElement('option');
+    o.value = i; o.textContent = ex.name;
+    sel.appendChild(o);
+  });
+  sel.addEventListener('change', () => { box.value = EXAMPLES[sel.value].text; });
+  document.getElementById('file').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (f) box.value = await f.text();
+  });
+})();
+
+// ---------- Input parsing (mirrors the Java parser) ----------
+function parseInput(text) {
+  const roles = [], index = new Map(), edges = [], queries = [];
+  let expectedEdges = -1;
+  const lines = text.split(/\r?\n/);
+  for (let ln = 1; ln <= lines.length; ln++) {
+    const line = lines[ln - 1].trim();
+    if (line === '' || line.startsWith('#')) continue;
+    const t = line.split(/\s+/);
+    const key = t[0].toUpperCase();
+    const look = (name) => {
+      if (!index.has(name)) throw new Error(`line ${ln}: unknown role '${name}'`);
+      return index.get(name);
+    };
+    if (key === 'ROLES') {
+      for (let i = 1; i < t.length; i++) {
+        if (index.has(t[i])) throw new Error(`line ${ln}: duplicate role '${t[i]}'`);
+        index.set(t[i], roles.length);
+        roles.push(t[i]);
+      }
+    } else if (key === 'EDGES') {
+      if (t.length !== 2) throw new Error(`line ${ln}: expected 'EDGES <count>'`);
+      expectedEdges = parseInt(t[1], 10);
+    } else if (key === 'QUERY') {
+      if (t.length !== 3) throw new Error(`line ${ln}: expected 'QUERY <from> <to>'`);
+      queries.push([look(t[1]), look(t[2])]);
+    } else {
+      if (t.length !== 2) throw new Error(`line ${ln}: expected edge 'u v', got: ${line}`);
+      edges.push([look(t[0]), look(t[1])]);
+    }
+  }
+  if (roles.length === 0) throw new Error('no ROLES line found');
+  if (expectedEdges >= 0 && expectedEdges !== edges.length)
+    throw new Error(`EDGES declares ${expectedEdges} but found ${edges.length}`);
+  return { roles, edges, queries };
+}
+
+// ---------- Worker code: the three algorithms ----------
+const workerSource = `
+function brute(adj, n, queries) {
+  const reach = Array.from({length: n}, () => Array(n).fill(false));
+  const qp = Array(queries.length).fill(null);
+  const qIdx = Array.from({length: n}, () => Array(n).fill(-1));
+  queries.forEach(([a, b], q) => {
+    if (a === b) qp[q] = [a]; else if (qIdx[a][b] < 0) qIdx[a][b] = q;
+  });
+  for (let s = 0; s < n; s++) {
+    const onPath = Array(n).fill(false);
+    const path = [s];
+    onPath[s] = true;
+    const dfs = (u) => {
+      for (let v = 0; v < n; v++) {
+        if (!adj[u][v] || onPath[v]) continue;
+        path.push(v);
+        if (!reach[s][v]) {
+          reach[s][v] = true;
+          if (qIdx[s][v] >= 0) qp[qIdx[s][v]] = path.slice();
+        }
+        onPath[v] = true;
+        dfs(v);
+        onPath[v] = false;
+        path.pop();
+      }
+    };
+    dfs(s);
+    reach[s][s] = true;
+  }
+  return { reach, qp };
+}
+
+function greedy(adj, n, queries) {
+  const reach = Array.from({length: n}, () => Array(n).fill(false));
+  const qp = Array(queries.length).fill(null);
+  const qIdx = Array.from({length: n}, () => Array(n).fill(-1));
+  queries.forEach(([a, b], q) => {
+    if (a === b) qp[q] = [a]; else if (qIdx[a][b] < 0) qIdx[a][b] = q;
+  });
+  const INF = Infinity;
+  for (let s = 0; s < n; s++) {
+    const dist = Array(n).fill(INF), parent = Array(n).fill(-1), done = Array(n).fill(false);
+    dist[s] = 0;
+    for (;;) {
+      let u = -1;
+      for (let v = 0; v < n; v++) if (!done[v] && dist[v] < INF && (u < 0 || dist[v] < dist[u])) u = v;
+      if (u < 0) break;
+      done[u] = true;
+      for (let v = 0; v < n; v++) {
+        if (adj[u][v] && dist[u] + 1 < dist[v]) { dist[v] = dist[u] + 1; parent[v] = u; }
+      }
+    }
+    for (let t = 0; t < n; t++) {
+      if (dist[t] === INF) continue;
+      reach[s][t] = true;
+      if (qIdx[s][t] >= 0) {
+        const p = [];
+        for (let cur = t; cur !== -1; cur = parent[cur]) { p.unshift(cur); if (cur === s) break; }
+        qp[qIdx[s][t]] = p;
+      }
+    }
+  }
+  return { reach, qp };
+}
+
+function warshall(adj, n, queries) {
+  const r = Array.from({length: n}, () => Array(n).fill(false));
+  const next = Array.from({length: n}, () => Array(n).fill(-1));
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    r[i][j] = adj[i][j] || i === j;
+    next[i][j] = i === j ? i : (adj[i][j] ? j : -1);
+  }
+  for (let k = 0; k < n; k++) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (!r[i][j] && r[i][k] && r[k][j]) { r[i][j] = true; next[i][j] = next[i][k]; }
+  }
+  const qp = queries.map(([a, b]) => {
+    if (!r[a][b]) return null;
+    const p = [a]; let cur = a;
+    while (cur !== b) { cur = next[cur][b]; p.push(cur); }
+    return p;
+  });
+  return { reach: r, qp };
+}
+
+self.onmessage = (e) => {
+  const { method, adj, n, queries } = e.data;
+  const fn = { brute, greedy, warshall }[method];
+  self.postMessage(fn(adj, n, queries));
+};
+`;
+const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+
+// Runs one method. Brute force gets a hard time limit (the worker is terminated); the others are fast.
+function runMethod(method, data, limitMs) {
+  return new Promise((resolve) => {
+    const w = new Worker(workerUrl);
+    const t0 = performance.now();
+    const timer = setTimeout(() => {
+      w.terminate();
+      resolve({ timeout: true, ms: performance.now() - t0 });
+    }, limitMs);
+    w.onmessage = (e) => {
+      clearTimeout(timer);
+      w.terminate();
+      resolve({ timeout: false, ms: performance.now() - t0, ...e.data });
+    };
+    w.onerror = (err) => {
+      clearTimeout(timer);
+      w.terminate();
+      resolve({ error: err.message || 'worker error', ms: performance.now() - t0 });
+    };
+    w.postMessage({ method, ...data });
+  });
+}
+
+// ---------- Display helpers ----------
+const NAMES = { brute: 'Brute Force', greedy: 'Greedy (repeated Dijkstra)', warshall: 'Dynamic Programming (Warshall)' };
+function esc(s) { return String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+function matrixHtml(roles, reach) {
+  let h = '<table class="m"><tr><th></th>' + roles.map(r => `<th>${esc(r)}</th>`).join('') + '</tr>';
+  reach.forEach((row, i) => {
+    h += `<tr><th>${esc(roles[i])}</th>` + row.map(b => `<td>${b ? 1 : 0}</td>`).join('') + '</tr>';
+  });
+  return h + '</table>';
+}
+function pathStr(roles, p) { return p ? p.map(i => roles[i]).join(' → ') : null; }
+function objective(reach) {
+  let c = 0;
+  reach.forEach((row, i) => row.forEach((b, j) => { if (i !== j && b) c++; }));
+  return c;
+}
+function sameMatrix(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+// ---------- Run ----------
+document.getElementById('run').addEventListener('click', async () => {
+  const btn = document.getElementById('run');
+  const status = document.getElementById('status');
+  const out = document.getElementById('results');
+  btn.disabled = true;
+  out.innerHTML = '';
+  let parsed;
+  try {
+    parsed = parseInput(document.getElementById('input').value);
+  } catch (err) {
+    out.innerHTML = `<div class="bad">Error: ${esc(err.message)}</div>`;
+    btn.disabled = false;
+    return;
+  }
+  const { roles, edges, queries } = parsed;
+  const n = roles.length;
+  const adj = Array.from({ length: n }, () => Array(n).fill(false));
+  edges.forEach(([u, v]) => adj[u][v] = true);
+  const limitMs = Math.max(1, Number(document.getElementById('limit').value) || 300) * 1000;
+
+  const chosen = ['brute', 'greedy', 'warshall'].filter(m => document.getElementById({ brute: 'm-brute', greedy: 'm-greedy', warshall: 'm-dp' }[m]).checked);
+  if (chosen.length === 0) { out.innerHTML = '<div class="bad">Choose at least one method.</div>'; btn.disabled = false; return; }
+
+  status.textContent = `Running ${chosen.length} method(s) on ${n} roles and ${edges.length} edges...`;
+  const results = {};
+  for (const m of chosen) {
+    results[m] = await runMethod(m, { adj, n, queries }, m === 'brute' ? limitMs : 60000);
+  }
+  status.textContent = `Roles: ${n}, directed edges: ${edges.length}`;
+
+  // Comparison table
+  let html = '<table class="cmp"><tr><th>Metric</th>' + chosen.map(m => `<th>${NAMES[m]}</th>`).join('') + '</tr>';
+  html += '<tr><th>Time</th>' + chosen.map(m => {
+    const r = results[m];
+    if (r.timeout) return `<td class="bad">TIMEOUT after ${(limitMs / 1000).toFixed(0)} s</td>`;
+    if (r.error) return `<td class="bad">Error: ${esc(r.error)}</td>`;
+    return `<td>${r.ms.toFixed(2)} ms</td>`;
+  }).join('') + '</tr>';
+  html += '<tr><th>Objective (reachable pairs, i ≠ j)</th>' + chosen.map(m => {
+    const r = results[m];
+    return `<td>${r.reach ? objective(r.reach) : '-'}</td>`;
+  }).join('') + '</tr></table>';
+  out.innerHTML = html;
+
+  // Agreement check
+  const finished = chosen.filter(m => results[m].reach);
+  if (finished.length > 1) {
+    const base = results[finished[0]].reach;
+    const same = finished.every(m => sameMatrix(results[m].reach, base));
+    out.innerHTML += `<p class="${same ? 'ok' : 'bad'}">${same ? 'All finished methods produced the same matrix.' : 'The methods produced different matrices.'}</p>`;
+  }
+
+  // Matrices and queries
+  const show = finished.length ? results[finished[0]] : null;
+  if (show) {
+    out.innerHTML += '<h3>Reachability matrix</h3>' + matrixHtml(roles, show.reach);
+    if (queries.length) {
+      let q = '<h3>Queries</h3><pre>';
+      queries.forEach(([a, b], i) => {
+        const yes = show.reach[a][b];
+        q += `${roles[a]} reaches ${roles[b]}: ${yes ? 'YES' : 'NO'}`;
+        if (yes) {
+          q += '\n   witness per method:';
+          finished.forEach(m => { q += `\n     ${NAMES[m]}: ${pathStr(roles, results[m].qp[i])}`; });
+        }
+        q += '\n';
+      });
+      out.innerHTML += q + '</pre>';
+    }
+  }
+  if (chosen.includes('brute') && results.brute.timeout) {
+    out.innerHTML += '<p class="muted">Brute force did not finish inside its time limit. The other methods are still shown above.</p>';
+  }
+  btn.disabled = false;
+});
+
+// ---------- Chart of measured times (complete graphs, from the project's test runs) ----------
+(function drawChart() {
+  const data = {
+    roles: [7, 8, 9, 10, 11, 12],
+    brute: [16, 19, 60, 169, 1796, 21180],
+    greedy: [6, 9, 7, 7, 8, 6],
+    warshall: [4, 6, 5, 5, 6, 4],
+  };
+  const svg = document.getElementById('chart');
+  const W = 640, H = 340, L = 60, R = 20, T = 20, B = 50;
+  const x = (r) => L + (r - 7) / (12 - 7) * (W - L - R);
+  const lo = 1, hi = 100000; // ms, log scale
+  const y = (ms) => T + (1 - (Math.log10(ms) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo))) * (H - T - B);
+  let s = '';
+  [1, 10, 100, 1000, 10000, 100000].forEach(ms => {
+    s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(ms)}" y2="${y(ms)}"/>`;
+    s += `<text x="${L - 8}" y="${y(ms) + 4}" text-anchor="end">${ms >= 1000 ? (ms / 1000) + ' s' : ms + ' ms'}</text>`;
+  });
+  data.roles.forEach(r => {
+    s += `<text x="${x(r)}" y="${H - B + 20}" text-anchor="middle">${r}</text>`;
+  });
+  s += `<text x="${(L + W - R) / 2}" y="${H - 8}" text-anchor="middle">Number of roles (complete graph)</text>`;
+  const series = [['brute', '#d64545', 'Brute Force'], ['greedy', '#2a5bd7', 'Greedy'], ['warshall', '#1e9e6a', 'Warshall DP']];
+  series.forEach(([key, color, label], i) => {
+    const pts = data.roles.map((r, j) => `${x(r)},${y(data[key][j])}`).join(' ');
+    s += `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts}"/>`;
+    data.roles.forEach((r, j) => { s += `<circle cx="${x(r)}" cy="${y(data[key][j])}" r="4" fill="${color}"/>`; });
+    s += `<rect x="${L + 10 + i * 170}" y="${T}" width="14" height="14" fill="${color}"/>`;
+    s += `<text x="${L + 30 + i * 170}" y="${T + 12}">${label}</text>`;
+  });
+  svg.innerHTML = s;
+})();
+</script>
+</body>
+</html>
