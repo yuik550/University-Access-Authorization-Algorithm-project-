@@ -3,615 +3,361 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-public class Main {
+/**
+ * University Access Authorization (CSC312 Algorithms, Spring 2026).
+ *
+ * Computes the reachability matrix (transitive closure) of a role inheritance graph.
+ * An edge "A B" means role A inherits access from role B.
+ *
+ * Methods:
+ *   1. Brute Force                          (simple chain enumeration)
+ *   2. Greedy (Repeated Dijkstra)           (one Dijkstra run per starting role)
+ *   3. Dynamic Programming (Warshall)       (stage-by-stage closure with next-hop table)
+ *
+ * Input file format (unchanged from the original program):
+ *   # comment
+ *   ROLES A B C D
+ *   EDGES 3              (number of inheritance edges that follow; checked against the file)
+ *   A B                  (A inherits access from B)
+ *   B C
+ *   C D
+ *   QUERY A D            (optional: asks for a yes/no answer and a witness chain)
+ *
+ * Usage:  java UniversityAccessAuthorization [input.txt]
+ *         (with no argument, the sample from Section 1 of the report is used)
+ */
+public class UniversityAccessAuthorization {
 
-    // Built-in sample input, used when no file path is given.
+    static final int TIMEOUT_MINUTES = 5;
+    static final int MAX_PRINTED_ROLES = 20;
+
+    // Sample from Section 1 of the report: A -> B -> C -> D.
     static final String SAMPLE = String.join("\n",
-            "# sample graph",
-            "ROLES Student Staff Admin Guest",
+            "# sample from Section 1 of the report",
+            "ROLES A B C D",
             "EDGES 3",
-            "Student Staff",
-            "Staff Admin",
-            "Guest Student",
-            "QUERY Guest Admin",
-            "QUERY Admin Student") + "\n";
+            "A B",
+            "B C",
+            "C D",
+            "QUERY A D",
+            "QUERY D A",
+            "QUERY A A") + "\n";
+
+    /** A method takes the inheritance matrix and returns the reachability matrix. */
+    interface ReachabilityMethod {
+        boolean[][] solve(boolean[][] inherits, int n, int[][] queryIndex, List<Integer>[] witnessPaths);
+    }
 
     public static void main(String[] args) throws IOException {
-        String path;
+        Path input;
         if (args.length == 1) {
-            path = args[0];
+            input = Paths.get(args[0]);
         } else {
-            Path tmp = Files.createTempFile("sample", ".txt");
-            Files.writeString(tmp, SAMPLE);
-            path = tmp.toString();
+            input = Files.createTempFile("sample", ".txt");
+            Files.writeString(input, SAMPLE);
         }
 
-        String[] fileArg = { path };
+        System.out.println("=== 1. Brute Force ===");
+        runMethod("Brute Force (simple chain enumeration)", UniversityAccessAuthorization::bruteForce, input);
 
-        System.out.println("=== 1. Brute force ===");
-        BruteForce.run(fileArg);
+        System.out.println("\n=== 2. Greedy (Repeated Dijkstra) ===");
+        runMethod("Greedy (Repeated Dijkstra, unit edge costs)",
+                UniversityAccessAuthorization::greedyRepeatedDijkstra, input);
 
-        System.out.println("\n=== 2. Greedy (Dijkstra) ===");
-        GreedyDijkstra.run(fileArg);
-
-        System.out.println("\n=== 3. Warshall DP ===");
-        WarshallDP.run(fileArg);
+        System.out.println("\n=== 3. Dynamic Programming (Warshall) ===");
+        runMethod("Dynamic Programming (Warshall)",
+                UniversityAccessAuthorization::dynamicProgrammingWarshall, input);
     }
 
     // =====================================================================
-    // Method 1: Brute force
+    // Input
     // =====================================================================
-    static class BruteForce {
+    static class RoleGraph {
+        final List<String> roles = new ArrayList<>();
+        final Map<String, Integer> roleIndex = new HashMap<>();
+        final List<int[]> inheritanceEdges = new ArrayList<>();
+        final List<int[]> queries = new ArrayList<>();
 
-        static final int TIMEOUT_MINUTES = 5;
-
-        static class Graph {
-            final List<String> roles = new ArrayList<>();
-            final Map<String, Integer> index = new HashMap<>();
-            final List<int[]> edges = new ArrayList<>();
-            final List<int[]> queries = new ArrayList<>();
-        }
-
-        static Graph parse(Path file) throws IOException {
-            Graph g = new Graph();
-            int expectedEdges = -1;
+        static RoleGraph parse(Path file) throws IOException {
+            RoleGraph graph = new RoleGraph();
+            int declaredEdges = -1;
             List<String> lines = Files.readAllLines(file);
-            for (int ln = 1; ln <= lines.size(); ln++) {
-                String line = lines.get(ln - 1).trim();
+            for (int lineNo = 1; lineNo <= lines.size(); lineNo++) {
+                String line = lines.get(lineNo - 1).trim();
                 if (line.isEmpty() || line.startsWith("#")) continue;
-                String[] t = line.split("\\s+");
-                String key = t[0].toUpperCase();
-                if (key.equals("ROLES")) {
-                    for (int i = 1; i < t.length; i++) {
-                        if (g.index.containsKey(t[i]))
-                            throw new IllegalArgumentException("line " + ln + ": duplicate role '" + t[i] + "'");
-                        g.index.put(t[i], g.roles.size());
-                        g.roles.add(t[i]);
+                String[] tokens = line.split("\\s+");
+                String keyword = tokens[0].toUpperCase();
+
+                if (keyword.equals("ROLES")) {
+                    for (int i = 1; i < tokens.length; i++) {
+                        if (graph.roleIndex.containsKey(tokens[i]))
+                            throw new IllegalArgumentException("line " + lineNo + ": duplicate role '" + tokens[i] + "'");
+                        graph.roleIndex.put(tokens[i], graph.roles.size());
+                        graph.roles.add(tokens[i]);
                     }
-                } else if (key.equals("EDGES")) {
-                    if (t.length != 2) throw new IllegalArgumentException("line " + ln + ": expected 'EDGES <count>'");
-                    expectedEdges = Integer.parseInt(t[1]);
-                } else if (key.equals("QUERY")) {
-                    if (t.length != 3) throw new IllegalArgumentException("line " + ln + ": expected 'QUERY <from> <to>'");
-                    g.queries.add(new int[]{lookup(g, t[1], ln), lookup(g, t[2], ln)});
+                } else if (keyword.equals("EDGES")) {
+                    if (tokens.length != 2)
+                        throw new IllegalArgumentException("line " + lineNo + ": expected 'EDGES <count>'");
+                    declaredEdges = Integer.parseInt(tokens[1]);
+                } else if (keyword.equals("QUERY")) {
+                    if (tokens.length != 3)
+                        throw new IllegalArgumentException("line " + lineNo + ": expected 'QUERY <from> <to>'");
+                    graph.queries.add(new int[]{graph.lookup(tokens[1], lineNo), graph.lookup(tokens[2], lineNo)});
                 } else {
-                    if (t.length != 2) throw new IllegalArgumentException("line " + ln + ": expected edge 'u v', got: " + line);
-                    g.edges.add(new int[]{lookup(g, t[0], ln), lookup(g, t[1], ln)});
+                    if (tokens.length != 2)
+                        throw new IllegalArgumentException("line " + lineNo + ": expected inheritance edge 'u v', got: " + line);
+                    graph.inheritanceEdges.add(new int[]{graph.lookup(tokens[0], lineNo), graph.lookup(tokens[1], lineNo)});
                 }
             }
-            if (g.roles.isEmpty()) throw new IllegalArgumentException("no ROLES line found");
-            if (expectedEdges >= 0 && expectedEdges != g.edges.size())
-                throw new IllegalArgumentException("EDGES declares " + expectedEdges + " but found " + g.edges.size());
-            return g;
+            if (graph.roles.isEmpty()) throw new IllegalArgumentException("no ROLES line found");
+            if (declaredEdges >= 0 && declaredEdges != graph.inheritanceEdges.size())
+                throw new IllegalArgumentException("EDGES declares " + declaredEdges
+                        + " but found " + graph.inheritanceEdges.size());
+            return graph;
         }
 
-        static int lookup(Graph g, String name, int ln) {
-            Integer i = g.index.get(name);
-            if (i == null) throw new IllegalArgumentException("line " + ln + ": unknown role '" + name + "'");
-            return i;
+        int lookup(String name, int lineNo) {
+            Integer index = roleIndex.get(name);
+            if (index == null) throw new IllegalArgumentException("line " + lineNo + ": unknown role '" + name + "'");
+            return index;
         }
+    }
 
-        static boolean[][] solve(boolean[][] adj, int n, int[][] qIdx, List<Integer>[] qp) {
-            boolean[][] reach = new boolean[n][n];
-            for (int s = 0; s < n; s++) {
-                boolean[] onPath = new boolean[n];
-                Deque<Integer> path = new ArrayDeque<>();
-                path.addLast(s);
-                onPath[s] = true;
-                dfs(s, s, adj, n, onPath, path, reach, qIdx, qp);
-                reach[s][s] = true;
-            }
-            return reach;
-        }
+    // =====================================================================
+    // Shared runner: parse, run one method with a timeout, print the results
+    // =====================================================================
+    @SuppressWarnings("unchecked")
+    static void runMethod(String title, ReachabilityMethod method, Path file) {
+        try {
+            RoleGraph graph = RoleGraph.parse(file);
+            int n = graph.roles.size();
 
-        static void dfs(int s, int u, boolean[][] adj, int n, boolean[] onPath, Deque<Integer> path,
-                        boolean[][] reach, int[][] qIdx, List<Integer>[] qp) {
-            if (Thread.currentThread().isInterrupted()) return;
-            for (int v = 0; v < n; v++) {
-                if (!adj[u][v] || onPath[v]) continue;
-                path.addLast(v);
-                if (!reach[s][v]) {
-                    reach[s][v] = true;
-                    if (qIdx[s][v] >= 0) qp[qIdx[s][v]] = new ArrayList<>(path);
-                }
-                onPath[v] = true;
-                dfs(s, v, adj, n, onPath, path, reach, qIdx, qp);
-                onPath[v] = false;
-                path.removeLast();
-            }
-        }
+            boolean[][] inherits = new boolean[n][n];
+            for (int[] edge : graph.inheritanceEdges) inherits[edge[0]][edge[1]] = true;
 
-        static String pathString(List<String> roles, List<Integer> path) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < path.size(); i++) {
-                if (i > 0) sb.append(" -> ");
-                sb.append(roles.get(path.get(i)));
-            }
-            return sb.toString();
-        }
-
-        static long countPairs(boolean[][] r) {
-            long c = 0;
-            for (int i = 0; i < r.length; i++)
-                for (int j = 0; j < r.length; j++)
-                    if (i != j && r[i][j]) c++;
-            return c;
-        }
-
-        static void printMatrix(List<String> roles, boolean[][] r) {
-            int n = roles.size();
-            if (n > 20) { System.out.println("(matrix not printed: more than 20 roles)"); return; }
-            System.out.print("     ");
-            for (String s : roles) System.out.printf("%-3s", s);
-            System.out.println();
-            for (int i = 0; i < n; i++) {
-                System.out.printf("%-5s", roles.get(i));
-                for (int j = 0; j < n; j++) System.out.printf("%-3s", r[i][j] ? "1" : "0");
-                System.out.println();
-            }
-        }
-
-        static void printQueries(Graph g, int[][] queries, boolean[][] reach, List<Integer>[] qp) {
-            System.out.println("\nQueries:");
+            int[][] queries = graph.queries.toArray(new int[0][]);
+            List<Integer>[] witnessPaths = new List[queries.length];
+            int[][] queryIndex = new int[n][n];
+            for (int[] row : queryIndex) Arrays.fill(row, -1);
             for (int q = 0; q < queries.length; q++) {
-                int a = queries[q][0], b = queries[q][1];
-                String name = g.roles.get(a) + " -> " + g.roles.get(b);
-                if (!reach[a][b]) { System.out.println(name + ": NO"); continue; }
-                List<Integer> w = qp[q];
-                for (int p = 0; p < q && w == null; p++)
-                    if (queries[p][0] == a && queries[p][1] == b) w = qp[p];
-                System.out.println(name + ": YES  witness: " + (w == null ? "(not recorded)" : pathString(g.roles, w)));
+                int from = queries[q][0], to = queries[q][1];
+                if (from == to) witnessPaths[q] = new ArrayList<>(List.of(from));
+                else if (queryIndex[from][to] < 0) queryIndex[from][to] = q;
             }
-        }
 
-        @SuppressWarnings("unchecked")
-        static void run(String[] args) {
+            ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r);
+                t.setDaemon(true);
+                return t;
+            });
+            long startNs = System.nanoTime();
+            Future<boolean[][]> future = pool.submit(() -> method.solve(inherits, n, queryIndex, witnessPaths));
+            boolean[][] reachable = null;
             try {
-                if (args.length != 1) {
-                    System.out.println("Usage: BruteForce <input.txt>");
-                    return;
-                }
-                Graph g = parse(Paths.get(args[0]));
-                int n = g.roles.size();
-                boolean[][] adj = new boolean[n][n];
-                for (int[] e : g.edges) adj[e[0]][e[1]] = true;
-
-                int[][] queries = g.queries.toArray(new int[0][]);
-                List<Integer>[] qp = new List[queries.length];
-                int[][] qIdx = new int[n][n];
-                for (int[] row : qIdx) Arrays.fill(row, -1);
-                for (int q = 0; q < queries.length; q++) {
-                    int a = queries[q][0], b = queries[q][1];
-                    if (a == b) qp[q] = new ArrayList<>(List.of(a));
-                    else if (qIdx[a][b] < 0) qIdx[a][b] = q;
-                }
-
-                ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
-                    Thread t = new Thread(r);
-                    t.setDaemon(true);
-                    return t;
-                });
-                long t0 = System.nanoTime();
-                Future<boolean[][]> fut = pool.submit(() -> solve(adj, n, qIdx, qp));
-                boolean[][] reach = null;
-                try {
-                    reach = fut.get(TIMEOUT_MINUTES, TimeUnit.MINUTES);
-                } catch (TimeoutException e) {
-                    fut.cancel(true);
-                } catch (InterruptedException | ExecutionException e) {
-                    System.err.println("Error while running algorithm: " + e);
-                    return;
-                } finally {
-                    pool.shutdownNow();
-                }
-                long ms = (System.nanoTime() - t0) / 1_000_000;
-
-                System.out.println("Algorithm: Brute Force (simple path enumeration)");
-                System.out.println("Roles: " + n + ", directed edges: " + g.edges.size());
-                if (reach == null) {
-                    System.out.println("TIMEOUT: stopped after " + TIMEOUT_MINUTES + " minutes. No full result.");
-                    return;
-                }
-                System.out.println("Execution time: " + ms + " ms");
-                System.out.println("Objective value (reachable ordered pairs, i != j): " + countPairs(reach));
-                System.out.println("\nReachability matrix:");
-                printMatrix(g.roles, reach);
-                printQueries(g, queries, reach, qp);
-            } catch (NoSuchFileException e) {
-                System.err.println("Error: file not found: " + e.getFile());
-            } catch (IOException | IllegalArgumentException e) {
-                System.err.println("Error: " + e.getMessage());
+                reachable = future.get(TIMEOUT_MINUTES, TimeUnit.MINUTES);
+            } catch (TimeoutException e) {
+                future.cancel(true);
+            } catch (InterruptedException | ExecutionException e) {
+                System.err.println("Error while running algorithm: " + e);
+                return;
+            } finally {
+                pool.shutdownNow();
             }
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+
+            System.out.println("Algorithm: " + title);
+            System.out.println("Roles: " + n + ", directed edges: " + graph.inheritanceEdges.size());
+            if (reachable == null) {
+                System.out.println("TIMEOUT: stopped after " + TIMEOUT_MINUTES + " minutes. No full result.");
+                return;
+            }
+            System.out.println("Execution time: " + elapsedMs + " ms");
+            System.out.println("Objective value (reachable pairs, i != j): " + countReachablePairs(reachable));
+            System.out.println("\nReachability matrix:");
+            printReachabilityMatrix(graph.roles, reachable);
+            printQueries(graph, queries, reachable, witnessPaths);
+        } catch (NoSuchFileException e) {
+            System.err.println("Error: file not found: " + e.getFile());
+        } catch (IOException | IllegalArgumentException e) {
+            System.err.println("Error: " + e.getMessage());
         }
     }
 
     // =====================================================================
-    // Method 2: Greedy (repeated Dijkstra with unit edge costs)
+    // Output helpers
     // =====================================================================
-    static class GreedyDijkstra {
+    static long countReachablePairs(boolean[][] reachable) {
+        long count = 0;
+        for (int i = 0; i < reachable.length; i++)
+            for (int j = 0; j < reachable.length; j++)
+                if (i != j && reachable[i][j]) count++;
+        return count;
+    }
 
-        static final int TIMEOUT_MINUTES = 5;
-
-        static class Graph {
-            final List<String> roles = new ArrayList<>();
-            final Map<String, Integer> index = new HashMap<>();
-            final List<int[]> edges = new ArrayList<>();
-            final List<int[]> queries = new ArrayList<>();
+    static void printReachabilityMatrix(List<String> roles, boolean[][] reachable) {
+        int n = roles.size();
+        if (n > MAX_PRINTED_ROLES) {
+            System.out.println("(matrix not printed: more than " + MAX_PRINTED_ROLES + " roles)");
+            return;
         }
-
-        static Graph parse(Path file) throws IOException {
-            Graph g = new Graph();
-            int expectedEdges = -1;
-            List<String> lines = Files.readAllLines(file);
-            for (int ln = 1; ln <= lines.size(); ln++) {
-                String line = lines.get(ln - 1).trim();
-                if (line.isEmpty() || line.startsWith("#")) continue;
-                String[] t = line.split("\\s+");
-                String key = t[0].toUpperCase();
-                if (key.equals("ROLES")) {
-                    for (int i = 1; i < t.length; i++) {
-                        if (g.index.containsKey(t[i]))
-                            throw new IllegalArgumentException("line " + ln + ": duplicate role '" + t[i] + "'");
-                        g.index.put(t[i], g.roles.size());
-                        g.roles.add(t[i]);
-                    }
-                } else if (key.equals("EDGES")) {
-                    if (t.length != 2) throw new IllegalArgumentException("line " + ln + ": expected 'EDGES <count>'");
-                    expectedEdges = Integer.parseInt(t[1]);
-                } else if (key.equals("QUERY")) {
-                    if (t.length != 3) throw new IllegalArgumentException("line " + ln + ": expected 'QUERY <from> <to>'");
-                    g.queries.add(new int[]{lookup(g, t[1], ln), lookup(g, t[2], ln)});
-                } else {
-                    if (t.length != 2) throw new IllegalArgumentException("line " + ln + ": expected edge 'u v', got: " + line);
-                    g.edges.add(new int[]{lookup(g, t[0], ln), lookup(g, t[1], ln)});
-                }
-            }
-            if (g.roles.isEmpty()) throw new IllegalArgumentException("no ROLES line found");
-            if (expectedEdges >= 0 && expectedEdges != g.edges.size())
-                throw new IllegalArgumentException("EDGES declares " + expectedEdges + " but found " + g.edges.size());
-            return g;
-        }
-
-        static int lookup(Graph g, String name, int ln) {
-            Integer i = g.index.get(name);
-            if (i == null) throw new IllegalArgumentException("line " + ln + ": unknown role '" + name + "'");
-            return i;
-        }
-
-        static boolean[][] solve(boolean[][] adj, int n, int[][] qIdx, List<Integer>[] qp) {
-            boolean[][] reach = new boolean[n][n];
-            final int INF = Integer.MAX_VALUE;
-            for (int s = 0; s < n; s++) {
-                int[] dist = new int[n];
-                Arrays.fill(dist, INF);
-                int[] parent = new int[n];
-                Arrays.fill(parent, -1);
-                dist[s] = 0;
-                PriorityQueue<int[]> pq = new PriorityQueue<>(Comparator.comparingInt(x -> x[0]));
-                pq.add(new int[]{0, s});
-                while (!pq.isEmpty()) {
-                    if (Thread.currentThread().isInterrupted()) return reach;
-                    int[] cur = pq.poll();
-                    int u = cur[1];
-                    if (cur[0] > dist[u]) continue;
-                    for (int v = 0; v < n; v++) {
-                        if (!adj[u][v]) continue;
-                        int nd = dist[u] + 1;
-                        if (nd < dist[v]) {
-                            dist[v] = nd;
-                            parent[v] = u;
-                            pq.add(new int[]{nd, v});
-                        }
-                    }
-                }
-                for (int t = 0; t < n; t++) {
-                    if (dist[t] == INF) continue;
-                    reach[s][t] = true;
-                    if (qIdx[s][t] >= 0) qp[qIdx[s][t]] = pathFromParents(parent, s, t);
-                }
-            }
-            return reach;
-        }
-
-        static List<Integer> pathFromParents(int[] parent, int s, int t) {
-            LinkedList<Integer> p = new LinkedList<>();
-            for (int cur = t; cur != -1; cur = parent[cur]) {
-                p.addFirst(cur);
-                if (cur == s) break;
-            }
-            return new ArrayList<>(p);
-        }
-
-        static String pathString(List<String> roles, List<Integer> path) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < path.size(); i++) {
-                if (i > 0) sb.append(" -> ");
-                sb.append(roles.get(path.get(i)));
-            }
-            return sb.toString();
-        }
-
-        static long countPairs(boolean[][] r) {
-            long c = 0;
-            for (int i = 0; i < r.length; i++)
-                for (int j = 0; j < r.length; j++)
-                    if (i != j && r[i][j]) c++;
-            return c;
-        }
-
-        static void printMatrix(List<String> roles, boolean[][] r) {
-            int n = roles.size();
-            if (n > 20) { System.out.println("(matrix not printed: more than 20 roles)"); return; }
-            System.out.print("     ");
-            for (String s : roles) System.out.printf("%-3s", s);
+        System.out.print("     ");
+        for (String role : roles) System.out.printf("%-3s", role);
+        System.out.println();
+        for (int i = 0; i < n; i++) {
+            System.out.printf("%-5s", roles.get(i));
+            for (int j = 0; j < n; j++) System.out.printf("%-3s", reachable[i][j] ? "1" : "0");
             System.out.println();
-            for (int i = 0; i < n; i++) {
-                System.out.printf("%-5s", roles.get(i));
-                for (int j = 0; j < n; j++) System.out.printf("%-3s", r[i][j] ? "1" : "0");
-                System.out.println();
-            }
         }
+    }
 
-        static void printQueries(Graph g, int[][] queries, boolean[][] reach, List<Integer>[] qp) {
-            System.out.println("\nQueries:");
-            for (int q = 0; q < queries.length; q++) {
-                int a = queries[q][0], b = queries[q][1];
-                String name = g.roles.get(a) + " -> " + g.roles.get(b);
-                if (!reach[a][b]) { System.out.println(name + ": NO"); continue; }
-                List<Integer> w = qp[q];
-                for (int p = 0; p < q && w == null; p++)
-                    if (queries[p][0] == a && queries[p][1] == b) w = qp[p];
-                System.out.println(name + ": YES  witness: " + (w == null ? "(not recorded)" : pathString(g.roles, w)));
-            }
+    static String witnessText(List<String> roles, List<Integer> path) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < path.size(); i++) {
+            if (i > 0) text.append(" -> ");
+            text.append(roles.get(path.get(i)));
         }
+        return text.toString();
+    }
 
-        @SuppressWarnings("unchecked")
-        static void run(String[] args) {
-            try {
-                if (args.length != 1) {
-                    System.out.println("Usage: GreedyDijkstra <input.txt>");
-                    return;
-                }
-                Graph g = parse(Paths.get(args[0]));
-                int n = g.roles.size();
-                boolean[][] adj = new boolean[n][n];
-                for (int[] e : g.edges) adj[e[0]][e[1]] = true;
-
-                int[][] queries = g.queries.toArray(new int[0][]);
-                List<Integer>[] qp = new List[queries.length];
-                int[][] qIdx = new int[n][n];
-                for (int[] row : qIdx) Arrays.fill(row, -1);
-                for (int q = 0; q < queries.length; q++) {
-                    int a = queries[q][0], b = queries[q][1];
-                    if (a == b) qp[q] = new ArrayList<>(List.of(a));
-                    else if (qIdx[a][b] < 0) qIdx[a][b] = q;
-                }
-
-                ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
-                    Thread t = new Thread(r);
-                    t.setDaemon(true);
-                    return t;
-                });
-                long t0 = System.nanoTime();
-                Future<boolean[][]> fut = pool.submit(() -> solve(adj, n, qIdx, qp));
-                boolean[][] reach = null;
-                try {
-                    reach = fut.get(TIMEOUT_MINUTES, TimeUnit.MINUTES);
-                } catch (TimeoutException e) {
-                    fut.cancel(true);
-                } catch (InterruptedException | ExecutionException e) {
-                    System.err.println("Error while running algorithm: " + e);
-                    return;
-                } finally {
-                    pool.shutdownNow();
-                }
-                long ms = (System.nanoTime() - t0) / 1_000_000;
-
-                System.out.println("Algorithm: Greedy (repeated Dijkstra, unit edge costs)");
-                System.out.println("Roles: " + n + ", directed edges: " + g.edges.size());
-                if (reach == null) {
-                    System.out.println("TIMEOUT: stopped after " + TIMEOUT_MINUTES + " minutes. No full result.");
-                    return;
-                }
-                System.out.println("Execution time: " + ms + " ms");
-                System.out.println("Objective value (reachable ordered pairs, i != j): " + countPairs(reach));
-                System.out.println("\nReachability matrix:");
-                printMatrix(g.roles, reach);
-                printQueries(g, queries, reach, qp);
-            } catch (NoSuchFileException e) {
-                System.err.println("Error: file not found: " + e.getFile());
-            } catch (IOException | IllegalArgumentException e) {
-                System.err.println("Error: " + e.getMessage());
+    static void printQueries(RoleGraph graph, int[][] queries, boolean[][] reachable, List<Integer>[] witnessPaths) {
+        System.out.println("\nQueries:");
+        for (int q = 0; q < queries.length; q++) {
+            int from = queries[q][0], to = queries[q][1];
+            String label = graph.roles.get(from) + " -> " + graph.roles.get(to);
+            if (!reachable[from][to]) {
+                System.out.println(label + ": NO");
+                continue;
             }
+            List<Integer> witness = witnessPaths[q];
+            for (int p = 0; p < q && witness == null; p++)
+                if (queries[p][0] == from && queries[p][1] == to) witness = witnessPaths[p];
+            System.out.println(label + ": YES  witness: "
+                    + (witness == null ? "(not recorded)" : witnessText(graph.roles, witness)));
         }
     }
 
     // =====================================================================
-    // Method 3: Dynamic programming (Warshall's algorithm)
+    // Method 1: Brute Force (report Section 2)
     // =====================================================================
-    static class WarshallDP {
-
-        static final int TIMEOUT_MINUTES = 5;
-
-        static class Graph {
-            final List<String> roles = new ArrayList<>();
-            final Map<String, Integer> index = new HashMap<>();
-            final List<int[]> edges = new ArrayList<>();
-            final List<int[]> queries = new ArrayList<>();
+    static boolean[][] bruteForce(boolean[][] inherits, int n, int[][] queryIndex, List<Integer>[] witnessPaths) {
+        boolean[][] reachable = new boolean[n][n];
+        for (int start = 0; start < n; start++) {
+            boolean[] onChain = new boolean[n];
+            Deque<Integer> chain = new ArrayDeque<>();
+            chain.addLast(start);
+            onChain[start] = true;
+            exploreChains(start, start, inherits, n, onChain, chain, reachable, queryIndex, witnessPaths);
+            reachable[start][start] = true; // every role reaches itself
         }
+        return reachable;
+    }
 
-        static Graph parse(Path file) throws IOException {
-            Graph g = new Graph();
-            int expectedEdges = -1;
-            List<String> lines = Files.readAllLines(file);
-            for (int ln = 1; ln <= lines.size(); ln++) {
-                String line = lines.get(ln - 1).trim();
-                if (line.isEmpty() || line.startsWith("#")) continue;
-                String[] t = line.split("\\s+");
-                String key = t[0].toUpperCase();
-                if (key.equals("ROLES")) {
-                    for (int i = 1; i < t.length; i++) {
-                        if (g.index.containsKey(t[i]))
-                            throw new IllegalArgumentException("line " + ln + ": duplicate role '" + t[i] + "'");
-                        g.index.put(t[i], g.roles.size());
-                        g.roles.add(t[i]);
+    static void exploreChains(int start, int current, boolean[][] inherits, int n, boolean[] onChain,
+                              Deque<Integer> chain, boolean[][] reachable, int[][] queryIndex,
+                              List<Integer>[] witnessPaths) {
+        if (Thread.currentThread().isInterrupted()) return;
+        for (int next = 0; next < n; next++) {
+            if (!inherits[current][next] || onChain[next]) continue;
+            chain.addLast(next);
+            if (!reachable[start][next]) {
+                reachable[start][next] = true;
+                if (queryIndex[start][next] >= 0)
+                    witnessPaths[queryIndex[start][next]] = new ArrayList<>(chain);
+            }
+            onChain[next] = true;
+            exploreChains(start, next, inherits, n, onChain, chain, reachable, queryIndex, witnessPaths);
+            onChain[next] = false;
+            chain.removeLast();
+        }
+    }
+
+    // =====================================================================
+    // Method 2: Greedy (Repeated Dijkstra) (report Section 3)
+    // =====================================================================
+    static boolean[][] greedyRepeatedDijkstra(boolean[][] inherits, int n, int[][] queryIndex,
+                                              List<Integer>[] witnessPaths) {
+        boolean[][] reachable = new boolean[n][n];
+        final int INFINITY = Integer.MAX_VALUE;
+        for (int start = 0; start < n; start++) {
+            int[] distance = new int[n];
+            Arrays.fill(distance, INFINITY);
+            int[] parent = new int[n];
+            Arrays.fill(parent, -1);
+            distance[start] = 0;
+
+            PriorityQueue<int[]> queue = new PriorityQueue<>(Comparator.comparingInt(entry -> entry[0]));
+            queue.add(new int[]{0, start});
+            while (!queue.isEmpty()) {
+                if (Thread.currentThread().isInterrupted()) return reachable;
+                int[] entry = queue.poll();
+                int u = entry[1];
+                if (entry[0] > distance[u]) continue; // stale entry
+                for (int v = 0; v < n; v++) {
+                    if (!inherits[u][v]) continue;
+                    int candidate = distance[u] + 1;
+                    if (candidate < distance[v]) {
+                        distance[v] = candidate;
+                        parent[v] = u;
+                        queue.add(new int[]{candidate, v});
                     }
-                } else if (key.equals("EDGES")) {
-                    if (t.length != 2) throw new IllegalArgumentException("line " + ln + ": expected 'EDGES <count>'");
-                    expectedEdges = Integer.parseInt(t[1]);
-                } else if (key.equals("QUERY")) {
-                    if (t.length != 3) throw new IllegalArgumentException("line " + ln + ": expected 'QUERY <from> <to>'");
-                    g.queries.add(new int[]{lookup(g, t[1], ln), lookup(g, t[2], ln)});
-                } else {
-                    if (t.length != 2) throw new IllegalArgumentException("line " + ln + ": expected edge 'u v', got: " + line);
-                    g.edges.add(new int[]{lookup(g, t[0], ln), lookup(g, t[1], ln)});
                 }
             }
-            if (g.roles.isEmpty()) throw new IllegalArgumentException("no ROLES line found");
-            if (expectedEdges >= 0 && expectedEdges != g.edges.size())
-                throw new IllegalArgumentException("EDGES declares " + expectedEdges + " but found " + g.edges.size());
-            return g;
-        }
 
-        static int lookup(Graph g, String name, int ln) {
-            Integer i = g.index.get(name);
-            if (i == null) throw new IllegalArgumentException("line " + ln + ": unknown role '" + name + "'");
-            return i;
+            for (int target = 0; target < n; target++) {
+                if (distance[target] == INFINITY) continue;
+                reachable[start][target] = true;
+                if (queryIndex[start][target] >= 0)
+                    witnessPaths[queryIndex[start][target]] = witnessFromParents(parent, start, target);
+            }
         }
+        return reachable;
+    }
 
-        static boolean[][] solve(boolean[][] adj, int n, int[][] qIdx, List<Integer>[] qp) {
-            boolean[][] r = new boolean[n][n];
-            int[][] next = new int[n][n];
-            for (int i = 0; i < n; i++)
-                for (int j = 0; j < n; j++) {
-                    r[i][j] = adj[i][j] || i == j;
-                    next[i][j] = (i == j) ? i : (adj[i][j] ? j : -1);
-                }
-            for (int k = 0; k < n; k++)
-                for (int i = 0; i < n; i++)
-                    for (int j = 0; j < n; j++)
-                        if (!r[i][j] && r[i][k] && r[k][j]) {
-                            r[i][j] = true;
-                            next[i][j] = next[i][k];
-                        }
+    static List<Integer> witnessFromParents(int[] parent, int start, int target) {
+        LinkedList<Integer> path = new LinkedList<>();
+        for (int cur = target; cur != -1; cur = parent[cur]) {
+            path.addFirst(cur);
+            if (cur == start) break;
+        }
+        return new ArrayList<>(path);
+    }
+
+    // =====================================================================
+    // Method 3: Dynamic Programming (Warshall) (report Section 4)
+    // =====================================================================
+    static boolean[][] dynamicProgrammingWarshall(boolean[][] inherits, int n, int[][] queryIndex,
+                                                  List<Integer>[] witnessPaths) {
+        boolean[][] closure = new boolean[n][n];
+        int[][] nextHop = new int[n][n];
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++) {
+                closure[i][j] = inherits[i][j] || i == j;
+                nextHop[i][j] = (i == j) ? i : (inherits[i][j] ? j : -1);
+            }
+
+        for (int k = 0; k < n; k++)
             for (int i = 0; i < n; i++)
                 for (int j = 0; j < n; j++)
-                    if (qIdx[i][j] >= 0 && r[i][j]) qp[qIdx[i][j]] = walk(next, i, j);
-            return r;
+                    if (!closure[i][j] && closure[i][k] && closure[k][j]) {
+                        closure[i][j] = true;
+                        nextHop[i][j] = nextHop[i][k];
+                    }
+
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                if (queryIndex[i][j] >= 0 && closure[i][j])
+                    witnessPaths[queryIndex[i][j]] = witnessFromNextHops(nextHop, i, j);
+        return closure;
+    }
+
+    static List<Integer> witnessFromNextHops(int[][] nextHop, int from, int to) {
+        List<Integer> path = new ArrayList<>();
+        path.add(from);
+        int cur = from;
+        while (cur != to) {
+            cur = nextHop[cur][to];
+            path.add(cur);
         }
-
-        static List<Integer> walk(int[][] next, int i, int j) {
-            List<Integer> path = new ArrayList<>();
-            path.add(i);
-            int cur = i;
-            while (cur != j) {
-                cur = next[cur][j];
-                path.add(cur);
-            }
-            return path;
-        }
-
-        static String pathString(List<String> roles, List<Integer> path) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < path.size(); i++) {
-                if (i > 0) sb.append(" -> ");
-                sb.append(roles.get(path.get(i)));
-            }
-            return sb.toString();
-        }
-
-        static long countPairs(boolean[][] r) {
-            long c = 0;
-            for (int i = 0; i < r.length; i++)
-                for (int j = 0; j < r.length; j++)
-                    if (i != j && r[i][j]) c++;
-            return c;
-        }
-
-        static void printMatrix(List<String> roles, boolean[][] r) {
-            int n = roles.size();
-            if (n > 20) { System.out.println("(matrix not printed: more than 20 roles)"); return; }
-            System.out.print("     ");
-            for (String s : roles) System.out.printf("%-3s", s);
-            System.out.println();
-            for (int i = 0; i < n; i++) {
-                System.out.printf("%-5s", roles.get(i));
-                for (int j = 0; j < n; j++) System.out.printf("%-3s", r[i][j] ? "1" : "0");
-                System.out.println();
-            }
-        }
-
-        static void printQueries(Graph g, int[][] queries, boolean[][] reach, List<Integer>[] qp) {
-            System.out.println("\nQueries:");
-            for (int q = 0; q < queries.length; q++) {
-                int a = queries[q][0], b = queries[q][1];
-                String name = g.roles.get(a) + " -> " + g.roles.get(b);
-                if (!reach[a][b]) { System.out.println(name + ": NO"); continue; }
-                List<Integer> w = qp[q];
-                for (int p = 0; p < q && w == null; p++)
-                    if (queries[p][0] == a && queries[p][1] == b) w = qp[p];
-                System.out.println(name + ": YES  witness: " + (w == null ? "(not recorded)" : pathString(g.roles, w)));
-            }
-        }
-
-        @SuppressWarnings("unchecked")
-        static void run(String[] args) {
-            try {
-                if (args.length != 1) {
-                    System.out.println("Usage: WarshallDP <input.txt>");
-                    return;
-                }
-                Graph g = parse(Paths.get(args[0]));
-                int n = g.roles.size();
-                boolean[][] adj = new boolean[n][n];
-                for (int[] e : g.edges) adj[e[0]][e[1]] = true;
-
-                int[][] queries = g.queries.toArray(new int[0][]);
-                List<Integer>[] qp = new List[queries.length];
-                int[][] qIdx = new int[n][n];
-                for (int[] row : qIdx) Arrays.fill(row, -1);
-                for (int q = 0; q < queries.length; q++) {
-                    int a = queries[q][0], b = queries[q][1];
-                    if (a == b) qp[q] = new ArrayList<>(List.of(a));
-                    else if (qIdx[a][b] < 0) qIdx[a][b] = q;
-                }
-
-                ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
-                    Thread t = new Thread(r);
-                    t.setDaemon(true);
-                    return t;
-                });
-                long t0 = System.nanoTime();
-                Future<boolean[][]> fut = pool.submit(() -> solve(adj, n, qIdx, qp));
-                boolean[][] reach = null;
-                try {
-                    reach = fut.get(TIMEOUT_MINUTES, TimeUnit.MINUTES);
-                } catch (TimeoutException e) {
-                    fut.cancel(true);
-                } catch (InterruptedException | ExecutionException e) {
-                    System.err.println("Error while running algorithm: " + e);
-                    return;
-                } finally {
-                    pool.shutdownNow();
-                }
-                long ms = (System.nanoTime() - t0) / 1_000_000;
-
-                System.out.println("Algorithm: Dynamic Programming (Warshall)");
-                System.out.println("Roles: " + n + ", directed edges: " + g.edges.size());
-                if (reach == null) {
-                    System.out.println("TIMEOUT: stopped after " + TIMEOUT_MINUTES + " minutes. No full result.");
-                    return;
-                }
-                System.out.println("Execution time: " + ms + " ms");
-                System.out.println("Objective value (reachable ordered pairs, i != j): " + countPairs(reach));
-                System.out.println("\nReachability matrix:");
-                printMatrix(g.roles, reach);
-                printQueries(g, queries, reach, qp);
-            } catch (NoSuchFileException e) {
-                System.err.println("Error: file not found: " + e.getFile());
-            } catch (IOException | IllegalArgumentException e) {
-                System.err.println("Error: " + e.getMessage());
-            }
-        }
+        return path;
     }
 }
